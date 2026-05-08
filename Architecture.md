@@ -86,7 +86,25 @@ source /path/to/grover_ws/install/setup.bash
 ros2 launch lerobot_controller so101_controller.launch.py
 ```
 
+For **real hardware** (`is_sim:=False`), this launch now runs follower Feetech configure automatically **before** `ros2_control_node`. Set the port with `follower_serial_port:=...`, e.g.:
+
+```bash
+ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_port:=/dev/ttyUSB0
+```
+
 Optional: `ros2 launch lerobot_moveit so101_moveit.launch.py` (RViz / planning only; not required for leader teleop).
+
+Or use one combined launch for controllers + MoveIt:
+
+```bash
+ros2 launch launch/so101_bringup.launch.py
+```
+
+For real hardware:
+
+```bash
+ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/ttyUSB0
+```
 
 ### 2.3 Python env + leader teleop — Terminal 3
 
@@ -133,6 +151,8 @@ Defaults live in `lerobot-ros/lerobot_robot_ros/config.py` (`SO101ROSConfig`). O
 
 ### 3.3 Follower gripper limit vs mesh
 
+**Expected behavior (leader torque, follower squeeze, motor limits):** see **[SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md)**.
+
 **`gripper_close_position`** (radians) should match a **measured** safe close from the follower:
 
 ```bash
@@ -173,6 +193,7 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 
 ## 6. Related docs and links
 
+- **Gripper behavior, torque, and why we mirror `SOFollower.configure()`:** [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md).
 - **SO-101 in ROS 2 (Gazebo + MoveIt + ros2_control):** [Pavankv92/lerobot_ws](https://github.com/Pavankv92/lerobot_ws) — install, `rosdep`, launch commands for sim and MoveIt.
 - **LeRobot ROS bridge (`so101_ros`, teleop helpers):** [ZackFra/lerobot-ros](https://github.com/ZackFra/lerobot-ros) (this workspace via `grover.repos`); reference upstream [ycheng517/lerobot-ros](https://github.com/ycheng517/lerobot-ros).
 - Local: `src/lerobot-ros/README.md`.
