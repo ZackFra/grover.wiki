@@ -1,6 +1,6 @@
 # Grover — SO-101 leader teleoperation architecture
 
-This workspace is set up for **bilateral-style teleop**: a **physical SO-101 leader arm** (Feetech bus over USB) drives a **follower** that is implemented in **ROS 2** — typically the **simulated SO-101** in Gazebo, or a real arm running the same `ros2_control` joint names.
+This workspace is set up for **bilateral-style teleop**: a **physical SO-101 leader arm** (Feetech bus over USB) drives a **follower** in **ROS 2** — either the **simulated SO-101** in Gazebo or a **real follower** on the Feetech bus via **`feetech_ros2_driver`** and shared calibration YAML. **Xacro** selects sim vs hardware; calibration lives in **`lerobot_description`**; launches support optional **torque-off / passive** posing and **MoveIt `use_sim_time`** so RViz matches Gazebo when simulating (originating diff: `feature-real-hw` vs `main`).
 
 **Stack:** ROS 2 **Jazzy**, LeRobot (Python **3.12**), Hugging Face `so101_leader` teleop + this repo’s `so101_ros` robot bridge.
 
@@ -86,13 +86,20 @@ source /path/to/grover_ws/install/setup.bash
 ros2 launch lerobot_controller so101_controller.launch.py
 ```
 
-For **real hardware** (`is_sim:=False`), this launch now runs follower Feetech configure automatically **before** `ros2_control_node`. Set the port with `follower_serial_port:=...`, e.g.:
+For **real hardware** (`is_sim:=False`), `so101_controller_hw.launch.py` runs follower Feetech configure automatically **before** `ros2_control_node`, passes **`usb_port`** and **`hardware_passive`** into `so101.urdf.xacro`, and can skip trajectory controllers or run **torque-off** mode (see §2.4).
 
 ```bash
 ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_port:=/dev/ttyUSB0
 ```
 
-Optional: `ros2 launch lerobot_moveit so101_moveit.launch.py` (RViz / planning only; not required for leader teleop).
+**Optional launch flags (hardware):**
+
+| Argument | Default | Purpose |
+|----------|---------|---------|
+| `start_trajectory_controllers` | `true` | If `false`, only **`joint_state_broadcaster`** starts — no arm/gripper holding torque (handy while checking offsets or RViz). |
+| `disable_servo_torque` | `false` | If `true`, xacro builds **passive** Feetech joints (no position `command_interface`); driver disables servo torque on init; trajectory controllers are not started. |
+
+Optional: `ros2 launch lerobot_moveit so101_moveit.launch.py` (RViz / planning only; not required for leader teleop). On hardware, pass the **same** `follower_serial_port` and `disable_servo_torque` as the controller launch so the URDF matches.
 
 Or use one combined launch for controllers + MoveIt:
 
@@ -104,6 +111,13 @@ For real hardware:
 
 ```bash
 ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/ttyUSB0
+```
+
+Debug examples:
+
+```bash
+ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/ttyUSB0 start_trajectory_controllers:=false
+ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/ttyUSB0 disable_servo_torque:=true
 ```
 
 ### 2.3 Python env + leader teleop — Terminal 3
@@ -128,7 +142,33 @@ lerobot-teleoperate \
   --display_data=true
 ```
 
+A copy-paste wrapper lives at workspace root: **`scripts/lerobot-teleop.sh`** (adjust `--teleop.id` / ports to match your machines).
+
 **You must set `convert_so101_leader_units=true` with the hardware leader.** Otherwise arm numbers are treated as **radians** and get clamped badly; joints can look “dead.”
+
+---
+
+## 2.4 URDF / xacro: simulation vs hardware
+
+`lerobot_description/urdf/so101.urdf.xacro` declares xacro arguments:
+
+- **`use_sim`** — `true`: include Gazebo plugins block; **`ros2_control`** uses **`gz_ros2_control/GazeboSimSystem`**. `false`: no Gazebo snippet; hardware uses **`feetech_ros2_driver/FeetechHardwareInterface`**.
+- **`usb_port`** — Feetech USB device path on the follower bus (e.g. `/dev/so101_follower`). Wired through hardware launch and MoveIt xacro mappings.
+- **`hardware_passive`** — When true, Feetech joint blocks omit **`command_interface`** for position; the driver disables torque on init (manual posing / calibration). Must stay consistent with `disable_servo_torque` in launch files.
+
+`so101_gazebo.launch.py` passes **`use_sim:=true`** explicitly so the model matches simulation.
+
+**Kinematics / RViz:** `so101_base.xacro` base-link and related transforms were aligned with the **SO-ARM100 / SO101 reference URDF** so the arm does not appear twisted in RViz relative to meshes. Legacy **`<transmission>`** tags were removed; **`ros2_control`** owns the actuator interfaces.
+
+---
+
+## 2.5 Follower calibration (hardware)
+
+Hardware motor IDs, homing offsets, ranges, PID, and gripper torque limits live in **`src/lerobot_description/config/so101_follower_calibration.yaml`**. The xacro **`so101_ros2_control.xacro`** loads this file with **`xacro.load_yaml`** (single source of truth).
+
+`src/lerobot_controller/config/hardware/follower_joints.yaml` is a **symlink** to that YAML so the pre-configure step and driver agree.
+
+To refresh LeRobot **`config/robots/so_follower/gi_jane.json`** after editing the YAML, run the installed export script (see YAML header or **[SO101-Hardware-Follower.md](SO101-Hardware-Follower.md)**).
 
 ---
 
@@ -175,11 +215,12 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 
 | Path | Role |
 |------|------|
-| `src/lerobot_description` | SO-101 URDF, Gazebo launch, meshes |
-| `src/lerobot_controller` | `so101_controllers.yaml`, controller launch |
-| `src/lerobot_moveit` | MoveIt SRDF, RViz (optional) |
+| `src/lerobot_description` | SO-101 URDF/xacro (sim vs hw), **`so101_follower_calibration.yaml`**, Gazebo launch, export script **`so101_calibration_export_gi_jane.py`**, meshes |
+| `src/lerobot_controller` | `so101_controllers.yaml`, sim + **HW** controller launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
+| `src/lerobot_moveit` | MoveIt SRDF, RViz; resolves **real `use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
 | `src/lerobot-ros` | `so101_ros`, `ROS2Interface`, leader unit handling |
-| `config/` | Optional LeRobot calibration JSON |
+| `config/` | LeRobot calibration JSON (e.g. **`robots/so_follower/gi_jane.json`**, leader ids) |
+| `scripts/` | **`lerobot-teleop.sh`** helper |
 | `grover.repos` | `vcs` imports (e.g. `lerobot-ros`, wiki) |
 
 ---
@@ -193,6 +234,7 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 
 ## 6. Related docs and links
 
+- **Hardware follower: calibration YAML, torque-off mode, exporting `gi_jane.json`:** [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md).
 - **Gripper behavior, torque, and why we mirror `SOFollower.configure()`:** [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md).
 - **SO-101 in ROS 2 (Gazebo + MoveIt + ros2_control):** [Pavankv92/lerobot_ws](https://github.com/Pavankv92/lerobot_ws) — install, `rosdep`, launch commands for sim and MoveIt.
 - **LeRobot ROS bridge (`so101_ros`, teleop helpers):** [ZackFra/lerobot-ros](https://github.com/ZackFra/lerobot-ros) (this workspace via `grover.repos`); reference upstream [ycheng517/lerobot-ros](https://github.com/ycheng517/lerobot-ros).
@@ -201,4 +243,4 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 
 ---
 
-*Focused on SO-101 **hardware leader** + ROS 2 **so101_ros** follower; grover_ws semantic joint naming. ROS follower stack aligns with [lerobot_ws](https://github.com/Pavankv92/lerobot_ws); Python bridge from [lerobot-ros](https://github.com/ZackFra/lerobot-ros).*
+*Focused on SO-101 **hardware leader** + ROS 2 **so101_ros** follower (sim or **Feetech hardware follower**); grover_ws semantic joint naming. ROS follower stack aligns with [lerobot_ws](https://github.com/Pavankv92/lerobot_ws); Python bridge from [lerobot-ros](https://github.com/ZackFra/lerobot-ros).*
