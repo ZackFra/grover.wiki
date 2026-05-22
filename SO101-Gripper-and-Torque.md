@@ -2,7 +2,7 @@
 
 This page explains **what the hardware and software actually do** when you teleoperate with a **physical SO-101 leader** and a **ROS 2 follower** (`so101_ros`). It covers **expected behavior**, **why** we mirror native LeRobot follower settings on the bus, and **what is not implemented** (grasp detection).
 
-For stack diagrams and launch commands, see **[Architecture.md](Architecture.md)**.
+For stack diagrams and launch commands, see **[Architecture.md](Architecture.md)**. For JTC segfaults, stale processes, and teleop/controller mismatches, see **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
 ---
 
@@ -35,7 +35,7 @@ If another tool turns **torque on** on the leader outside this stack, behavior i
 
 ### 3.1 What gets commanded
 
-`so101_ros` maps teleop **`gripper.pos`** (normalized open → closed) to a **single joint angle** using **`gripper_open_position`** and **`gripper_close_position`** in `SO101ROSConfig` / `ROS2InterfaceConfig`, then publishes **`JointTrajectory`** (or gripper action) to `ros2_control`.
+`so101_ros` maps teleop **`gripper.pos`** (normalized open → closed) to a **single joint angle** using **`gripper_open_position`** and **`gripper_close_position`** in `SO101ROSConfig` / `ROS2InterfaceConfig`, then publishes to `ros2_control` (**`JointTrajectory`** in sim, **`Float64MultiArray`** on `/gripper_controller/commands` on hardware).
 
 As long as teleop keeps reporting “closed,” the follower keeps receiving the **same closed joint target**.
 
@@ -73,15 +73,15 @@ Native LeRobot **`so101_follower`** runs **`SOFollower.configure()`** after conn
 
 A ROS follower using **`ros2_control`** on the **same USB serial** usually **exclusive-opens** that port, so configure must run **before** `ros2_control_node` claims the device.
 
-In this workspace, `lerobot_controller/launch/so101_controller_hw.launch.py` does that automatically for real hardware by running:
+In this workspace, **`launch/so101_bringup.launch.py`** (`is_sim:=False`) runs:
 
-- **`python3 -m lerobot_robot_ros.so101_follower_bus_configure <port>`**
+- **`scripts/configure_so101_follower_bus.py`** via a `python3` subprocess (uses conda `python3` when `(grover)` is active)
 
-and only then starting `ros2_control_node`.
+then includes **`so101_controller_hw.launch.py`**, which starts `ros2_control_node`.
 
-Use:
+Preferred:
 
-- **`ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_port:=/dev/ttyUSB0`**
+- **`ros2 launch launch/so101_bringup.launch.py is_sim:=False`**
 
 **Reason for doing this:** align **real** ROS follower servos with the same **protection and PID baseline** as the Hugging Face follower, reducing the chance of harsh stall behavior and thermal stress when holding a closed command against an object or hard stop.
 
@@ -106,8 +106,8 @@ Use:
 
 ## 8. Related configuration (code)
 
-- **`SO101ROSConfig`** — `convert_so101_leader_units`, gripper leader raw mapping, `gripper_open_position` / `gripper_close_position`, optional Feetech serial configure flags: `lerobot-ros` `lerobot_robot_ros/config.py`.
-- **One-shot bus configure:** `lerobot_robot_ros/so101_follower_bus_configure.py` (mirrors **`SOFollower.configure()`**).
-- **Trajectory publishing:** `lerobot_robot_ros/ros_interface.py` (`send_gripper_command`).
+- **`SO101ROSConfig`** — `convert_so101_leader_units`, `action_type`, gripper mapping, command topics: `lerobot-ros` `lerobot_robot_ros/config.py`.
+- **Pre–ros2_control bus configure:** `scripts/configure_so101_follower_bus.py` (from `so101_bringup.launch.py`; mirrors **`SOFollower.configure()`**).
+- **Command publishing:** `lerobot_robot_ros/ros_interface.py` (`joint_trajectory` vs `joint_position`).
 
 Upstream reference: **`SOFollower.configure()`** in [huggingface/lerobot](https://github.com/huggingface/lerobot) (`lerobot/robots/so_follower/so_follower.py`).

@@ -21,7 +21,9 @@ Grover’s **description / controller / MoveIt** packages may be forked or evolv
 LeRobot owns **both sides of the bridge** in one process:
 
 1. **`so101_leader`** reads the **leader** over **`--teleop.port`** (e.g. `/dev/so101_leader`), using motor calibration for your **`--teleop.id`**.
-2. **`so101_ros`** sends **follower** commands as **`JointTrajectory`** messages to `ros2_control`, and reads **`joint_states`** from the follower (sim or hardware).
+2. **`so101_ros`** sends follower commands to `ros2_control` and reads **`joint_states`**:
+   - **Simulation:** **`JointTrajectory`** → `joint_trajectory_controller`
+   - **Hardware:** **`joint_position`** → `forward_command_controller` (`/arm_controller/commands`, `/gripper_controller/commands`)
 
 There is **no ROS topic** that republishes the leader as `JointStates`; the **Python app** maps leader pose → follower commands every control cycle.
 
@@ -48,12 +50,14 @@ flowchart LR
   end
 
   BUS --> TL
-  RF -->|/arm_controller/joint_trajectory| JTC_A
-  RF -->|/gripper_controller/joint_trajectory| JTC_G
+  RF -->|sim: joint_trajectory / hw: commands| JTC_A
+  RF --> JTC_G
   JS -->|subscribe| RF
 ```
 
-**MoveIt** is **not** on this path. `move_group` does not see leader commands; teleop talks **straight to** `joint_trajectory_controller`. MoveIt is optional for planning, RViz, or servo experiments.
+**MoveIt** is **not** on this path. `move_group` does not see leader commands; teleop talks **straight to** the active arm/gripper controllers. MoveIt is optional for planning, RViz, or servo experiments.
+
+**Hardware note:** Do not use **`joint_trajectory_controller`** on the real Feetech follower (JTC `on_activate` can segfault on Jazzy). See **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
 ---
 
@@ -86,10 +90,16 @@ source /path/to/grover_ws/install/setup.bash
 ros2 launch lerobot_controller so101_controller.launch.py
 ```
 
-For **real hardware** (`is_sim:=False`), `so101_controller_hw.launch.py` runs follower Feetech configure automatically **before** `ros2_control_node`, passes **`usb_port`** and **`hardware_passive`** into `so101.urdf.xacro`, and can skip trajectory controllers or run **torque-off** mode (see §2.4).
+For **real hardware** (`is_sim:=False`), prefer workspace bringup: it runs **`scripts/configure_so101_follower_bus.py`** (conda `python3` on `PATH`), then **`so101_controller_hw.launch.py`** with **`so101_controllers_hw.yaml`** (`ForwardCommandController`). The HW launch passes **`usb_port`** and **`hardware_passive`** into `so101.urdf.xacro` (see §2.4).
 
 ```bash
-ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_port:=/dev/ttyUSB0
+ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/so101_follower
+```
+
+Direct controller launch (configure **not** run — only if you already configured the bus):
+
+```bash
+ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_port:=/dev/so101_follower
 ```
 
 **Optional launch flags (hardware):**
@@ -101,17 +111,14 @@ ros2 launch lerobot_controller so101_controller_hw.launch.py follower_serial_por
 
 Optional: `ros2 launch lerobot_moveit so101_moveit.launch.py` (RViz / planning only; not required for leader teleop). On hardware, pass the **same** `follower_serial_port` and `disable_servo_torque` as the controller launch so the URDF matches.
 
-Or use one combined launch for controllers + MoveIt:
+**Combined bringup** (sim or HW controllers + MoveIt + RViz):
 
 ```bash
 ros2 launch launch/so101_bringup.launch.py
+ros2 launch launch/so101_bringup.launch.py is_sim:=False
 ```
 
-For real hardware:
-
-```bash
-ros2 launch launch/so101_bringup.launch.py is_sim:=False follower_serial_port:=/dev/ttyUSB0
-```
+After a crash or “dead arm,” kill stale processes before relaunch — see **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
 Debug examples:
 
@@ -129,20 +136,25 @@ cd /path/to/grover_ws/src/lerobot-ros
 pip install -e lerobot_robot_ros lerobot_teleoperator_devices
 ```
 
-**SO-101 leader + ROS follower** (replace port and teleop id to match your machine and calibration):
+**SO-101 leader + ROS follower** — use the workspace helper (sim + HW defaults; HW sets `joint_position`):
+
+```bash
+./scripts/lerobot-teleop.sh
+```
+
+Or raw CLI (sim: omit `action_type`; hardware: **`joint_position`**):
 
 ```bash
 lerobot-teleoperate \
   --robot.type=so101_ros \
-  --robot.id=my_jane \
+  --robot.id=gi_jane \
+  --robot.action_type=joint_position \
   --robot.convert_so101_leader_units=true \
   --teleop.type=so101_leader \
   --teleop.id=gi_joe \
   --teleop.port=/dev/so101_leader \
   --display_data=true
 ```
-
-A copy-paste wrapper lives at workspace root: **`scripts/lerobot-teleop.sh`** (adjust `--teleop.id` / ports to match your machines).
 
 **You must set `convert_so101_leader_units=true` with the hardware leader.** Otherwise arm numbers are treated as **radians** and get clamped badly; joints can look “dead.”
 
@@ -203,7 +215,7 @@ Use the **`gripper_joint`** entry in **`position[]`** (radians). Align **`ros2_i
 
 ### 3.4 URDF joint names (follower)
 
-The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_roll`, **`gripper_joint`**. They must match `so101_controllers.yaml` and `SO101ROSConfig.arm_joint_names` / `gripper_joint_name`.
+The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_roll`, **`gripper_joint`**. They must match **`so101_controllers.yaml`** (sim) or **`so101_controllers_hw.yaml`** (HW) and `SO101ROSConfig.arm_joint_names` / `gripper_joint_name`.
 
 ### 3.5 Arm limits vs leader range
 
@@ -216,11 +228,12 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 | Path | Role |
 |------|------|
 | `src/lerobot_description` | SO-101 URDF/xacro (sim vs hw), **`so101_follower_calibration.yaml`**, Gazebo launch, export script **`so101_calibration_export_gi_jane.py`**, meshes |
-| `src/lerobot_controller` | `so101_controllers.yaml`, sim + **HW** controller launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
+| `src/lerobot_controller` | **`so101_controllers.yaml`** (sim JTC), **`so101_controllers_hw.yaml`** (HW forward command); sim + HW launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
 | `src/lerobot_moveit` | MoveIt SRDF, RViz; resolves **real `use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
-| `src/lerobot-ros` | `so101_ros`, `ROS2Interface`, leader unit handling |
+| `src/lerobot-ros` | `so101_ros`, `ROS2Interface` (`joint_trajectory` vs **`joint_position`**) |
+| `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW |
 | `config/` | LeRobot calibration JSON (e.g. **`robots/so_follower/gi_jane.json`**, leader ids) |
-| `scripts/` | **`lerobot-teleop.sh`** helper |
+| `scripts/` | **`lerobot-teleop.sh`**, **`configure_so101_follower_bus.py`** (Feetech register setup) |
 | `grover.repos` | `vcs` imports (e.g. `lerobot-ros`, wiki) |
 
 ---
@@ -235,6 +248,7 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 ## 6. Related docs and links
 
 - **Hardware follower: calibration YAML, torque-off mode, exporting `gi_jane.json`:** [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md).
+- **Segfault, dead arm, stale `ros2_control`, `pkill` recovery:** [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md).
 - **Gripper behavior, torque, and why we mirror `SOFollower.configure()`:** [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md).
 - **SO-101 in ROS 2 (Gazebo + MoveIt + ros2_control):** [Pavankv92/lerobot_ws](https://github.com/Pavankv92/lerobot_ws) — install, `rosdep`, launch commands for sim and MoveIt.
 - **LeRobot ROS bridge (`so101_ros`, teleop helpers):** [ZackFra/lerobot-ros](https://github.com/ZackFra/lerobot-ros) (this workspace via `grover.repos`); reference upstream [ycheng517/lerobot-ros](https://github.com/ycheng517/lerobot-ros).
