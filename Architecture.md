@@ -21,11 +21,12 @@ Grover’s **description / controller / MoveIt** packages may be forked or evolv
 LeRobot owns **both sides of the bridge** in one process:
 
 1. **`so101_leader`** reads the **leader** over **`--teleop.port`** (e.g. `/dev/so101_leader`), using motor calibration for your **`--teleop.id`**.
-2. **`so101_ros`** sends follower commands to `ros2_control` and reads **`joint_states`**:
-   - **Simulation:** **`JointTrajectory`** → `joint_trajectory_controller`
-   - **Hardware:** **`joint_position`** → `forward_command_controller` (`/arm_controller/commands`, `/gripper_controller/commands`)
+2. **`so101_ros`** maps leader pose to follower commands and reads **`joint_states`**:
+   - **`action_type=joint_jog`** (default in **`scripts/lerobot-teleop.sh`**, HW + sim): publishes unitless joint velocity commands on **`/servo_node/delta_joint_cmds`**. **MoveIt Servo** integrates with acceleration-limited smoothing + joint-limit / collision checks, then emits to the active arm controller. Best balance of safety and feel for SO-101 teleop.
+   - **`action_type=joint_position`** (HW): publishes **`Float64MultiArray`** directly to **`/arm_controller/commands`** on the **ForwardCommandController**. No Servo loop, no collision checking. Snappiest tracking; matches **`scripts/lerobot-teleop-baseline.sh`** (which uses native LeRobot **`so101_follower`** and skips ROS entirely).
+   - **`action_type=joint_trajectory`** (sim only): publishes **`JointTrajectory`** to **`joint_trajectory_controller`**. JTC on Feetech/Jazzy can segfault on activation — do not use on HW.
 
-There is **no ROS topic** that republishes the leader as `JointStates`; the **Python app** maps leader pose → follower commands every control cycle.
+Gripper always uses **`Float64MultiArray`** on `/gripper_controller/commands` on HW (`ForwardCommandController`); sim uses `JointTrajectory`.
 
 ```mermaid
 flowchart LR
@@ -41,6 +42,11 @@ flowchart LR
     TL --> RF
   end
 
+  subgraph servo [MoveIt Servo &lpar;joint_jog only&rpar;]
+    SV[servo_node]
+    SV -->|Float64MultiArray| JTC_A
+  end
+
   subgraph ros [ROS 2 follower]
     JTC_A[arm_controller]
     JTC_G[gripper_controller]
@@ -50,12 +56,16 @@ flowchart LR
   end
 
   BUS --> TL
-  RF -->|sim: joint_trajectory / hw: commands| JTC_A
+  RF -->|joint_jog: JointJog velocities| SV
+  RF -->|joint_position: Float64MultiArray| JTC_A
   RF --> JTC_G
   JS -->|subscribe| RF
+  JS -->|subscribe| SV
 ```
 
-**MoveIt** is **not** on this path. `move_group` does not see leader commands; teleop talks **straight to** the active arm/gripper controllers. MoveIt is optional for planning, RViz, or servo experiments.
+**Plan-and-execute MoveIt** (the `move_group` action server, RViz Motion Planning panel) sits alongside this path — it can plan trajectories for the arm but **does not see teleop commands**. The Servo node uses MoveIt's planning scene, kinematics, and joint limits without going through `move_group`.
+
+For tuning the Servo path (gain, acceleration, per-joint softening, when to fall back to direct `joint_position`), see **[SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md)**.
 
 **Hardware note:** Do not use **`joint_trajectory_controller`** on the real Feetech follower (JTC `on_activate` can segfault on Jazzy). See **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
@@ -136,19 +146,28 @@ cd /path/to/grover_ws/src/lerobot-ros
 pip install -e lerobot_robot_ros lerobot_teleoperator_devices
 ```
 
-**SO-101 leader + ROS follower** — use the workspace helper (sim + HW defaults; HW sets `joint_position`):
+**SO-101 leader + ROS follower** — pick a path:
 
 ```bash
+# Default: MoveIt Servo joint_jog (collision-aware, smooth)
 ./scripts/lerobot-teleop.sh
+
+# Same defaults, but builds the lerobot configs in Python — easier to edit / debug.
+./scripts/lerobot-teleop.py
+
+# Native LeRobot bypass: direct Feetech writes, no ROS, no MoveIt (snappiest baseline)
+./scripts/lerobot-teleop-baseline.sh
 ```
 
-Or raw CLI (sim: omit `action_type`; hardware: **`joint_position`**):
+For a lower-overhead teleop frame rate, set `DISPLAY_DATA=false` before any script. The `.py` and `.sh` versions share identical defaults; edit the constants at the top of `lerobot-teleop.py` (or pass flags to `lerobot-teleop.sh`) if you need to deviate.
+
+Raw CLI for ROS teleop (recommended: `joint_jog`):
 
 ```bash
 lerobot-teleoperate \
   --robot.type=so101_ros \
   --robot.id=gi_jane \
-  --robot.action_type=joint_position \
+  --robot.action_type=joint_jog \
   --robot.convert_so101_leader_units=true \
   --teleop.type=so101_leader \
   --teleop.id=gi_joe \
@@ -156,7 +175,9 @@ lerobot-teleoperate \
   --display_data=true
 ```
 
-**You must set `convert_so101_leader_units=true` with the hardware leader.** Otherwise arm numbers are treated as **radians** and get clamped badly; joints can look “dead.”
+Swap `--robot.action_type=joint_position` if you need maximum snap and don't want MoveIt Servo in the loop (no collision checking on the arm; gripper unchanged).
+
+**You must set `convert_so101_leader_units=true` with the hardware leader.** Otherwise arm numbers are treated as **radians** and get clamped badly; joints can look "dead."
 
 ---
 
@@ -219,7 +240,17 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 
 ### 3.5 Arm limits vs leader range
 
-`SO101ROSConfig` **`min_joint_positions` / `max_joint_positions`** clip commands before sending to ROS. They were widened for leader poses (e.g. shoulder/elbow) so teleop is not stuck on the rail. If a joint still saturates, compare leader degrees (after `radians()`) to URDF limits in `so101_base.xacro` / `so101_ros2_control.xacro`.
+`SO101ROSConfig` **`min_joint_positions` / `max_joint_positions`** clip commands before sending to ROS. They are kept in sync with URDF `<limit>` values in `so101_base.xacro` and the `command_interface` `min`/`max` in `so101_ros2_control.xacro` (sim block). Joints widened past stock CAD to fit hardware leader range:
+
+| Joint | Lower (rad) | Upper (rad) | Notes |
+|-------|-------------|-------------|-------|
+| shoulder_pan | -1.91986 | 1.91986 | stock |
+| shoulder_lift | **-2.35** | 1.74533 | widened lower; leader reaches farther "back" than stock CAD |
+| elbow_flex | -1.74533 | 1.85 | widened both sides for leader poses |
+| wrist_flex | **-1.74533** | **1.74533** | widened from ±1.658 to avoid Servo "joint position limit reached" spam |
+| wrist_roll | -2.79253 | 2.79253 | stock |
+
+If the leader reaches past these after deg→rad, the command is clipped at the URDF limit and the follower parks at the edge — Servo will only warn if the follower physically holds at the limit and is told to push further. **`joint_limit_margins: [0.0]`** in `so101_servo.yaml` so Servo respects URDF exactly without adding spam-prone safety buffer.
 
 ---
 
@@ -231,9 +262,9 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 | `src/lerobot_controller` | **`so101_controllers.yaml`** (sim JTC), **`so101_controllers_hw.yaml`** (HW forward command); sim + HW launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
 | `src/lerobot_moveit` | MoveIt SRDF, RViz; resolves **real `use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
 | `src/lerobot-ros` | `so101_ros`, `ROS2Interface` (`joint_trajectory` vs **`joint_position`**) |
-| `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW |
+| `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW, includes MoveIt + Servo |
 | `config/` | LeRobot calibration JSON (e.g. **`robots/so_follower/gi_jane.json`**, leader ids) |
-| `scripts/` | **`lerobot-teleop.sh`**, **`configure_so101_follower_bus.py`** (Feetech register setup) |
+| `scripts/` | **`lerobot-teleop.sh`** / **`lerobot-teleop.py`** (joint_jog via Servo; bash and Python entry points), **`lerobot-teleop-baseline.sh`** (native LeRobot, no ROS), **`check_servo_teleop.sh`** (sanity check Servo topics), **`configure_so101_follower_bus.py`** (Feetech register setup) |
 | `grover.repos` | `vcs` imports (e.g. `lerobot-ros`, wiki) |
 
 ---
@@ -241,7 +272,7 @@ The ROS model uses LeRobot semantic names: `shoulder_pan`, `shoulder_lift`, `elb
 ## 5. Alternatives (not the main focus)
 
 - **Keyboard / gamepad** teleop: `--teleop.type=keyboard_joint` or gamepad types; **do not** use `convert_so101_leader_units` for those (commands are already in the right space for the bridge).
-- **Native USB follower** (`so101_follower` in pure LeRobot): different stack; this doc is for **ROS follower** + **hardware leader**.
+- **Native USB follower** (`so101_follower` in pure LeRobot): different stack; this doc is for **ROS follower** + **hardware leader**. `scripts/lerobot-teleop-baseline.sh` invokes this path for A/B comparison against the ROS Servo teleop pipeline.
 
 ---
 

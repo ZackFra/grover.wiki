@@ -19,9 +19,9 @@ ros2 launch launch/so101_bringup.launch.py is_sim:=False
 
 HW path:
 
-1. `scripts/configure_so101_follower_bus.py` — `SOFollower.configure()` parity on the serial bus  
-2. `so101_controller_hw.launch.py` — `so101_controllers_hw.yaml` (**ForwardCommandController**, not JTC)  
-3. MoveIt + RViz (optional for teleop; teleop does not go through `move_group`)
+1. `scripts/configure_so101_follower_bus.py` — `SOFollower.configure()` parity on the serial bus
+2. `so101_controller_hw.launch.py` — `so101_controllers_hw.yaml` (**ForwardCommandController**, not JTC; `update_rate: 100 Hz`)
+3. `so101_moveit.launch.py` — `move_group`, RViz, and **`servo_node`** (loads `so101_servo.yaml`). Teleop's `joint_jog` path requires Servo; plan-and-execute via `move_group` is optional.
 
 Teleop (second terminal):
 
@@ -29,7 +29,7 @@ Teleop (second terminal):
 ./scripts/lerobot-teleop.sh
 ```
 
-Requires **`--robot.action_type=joint_position`** on hardware (included in that script).
+Defaults to **`--robot.action_type=joint_jog`** (MoveIt Servo). Pass `--robot.action_type=joint_position` for direct `ForwardCommandController` writes when you want maximum snap and don't need collision checking — see [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md).
 
 ---
 
@@ -64,17 +64,20 @@ Export LeRobot **`gi_jane.json`** after YAML edits using the script named in the
 
 ## Controllers: sim vs hardware
 
-| Mode | Config file | Arm / gripper type | Teleop `action_type` |
-|------|-------------|--------------------|----------------------|
-| Sim | `so101_controllers.yaml` | `JointTrajectoryController` | `joint_trajectory` (default) |
-| HW | `so101_controllers_hw.yaml` | `ForwardCommandController` | **`joint_position`** |
+| Mode | Config file | Arm / gripper type | Default teleop `action_type` |
+|------|-------------|--------------------|------------------------------|
+| Sim | `so101_controllers.yaml` | `JointTrajectoryController` (arm) / `ForwardCommandController` (gripper) | `joint_jog` via Servo (also accepts `joint_trajectory`) |
+| HW | `so101_controllers_hw.yaml` | `ForwardCommandController` (both) | **`joint_jog`** via Servo (also accepts `joint_position` to skip Servo) |
 
-MoveIt’s `moveit_controllers.yaml` may still reference trajectory actions; leader teleop bypasses MoveIt and talks to `ros2_control` directly.
+`controller_manager.update_rate` is **100 Hz** on HW so Servo's downstream stream of `Float64MultiArray` commands keeps up with leader frames.
+
+MoveIt's `moveit_controllers.yaml` references trajectory actions for **plan-and-execute** through `move_group`; that path is unrelated to teleop. Teleop with `joint_jog` flows through **`servo_node`** which talks to `ros2_control` via the same `Float64MultiArray` topics as direct `joint_position`.
 
 ---
 
 ## Related
 
-- [Architecture.md](Architecture.md) — full stack and repo layout  
-- [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md) — gripper squeeze and motor limits  
-- [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md) — failures and recovery  
+- [Architecture.md](Architecture.md) — full stack and repo layout
+- [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md) — Servo gains, jog band, jitter/lag fixes
+- [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md) — gripper squeeze and motor limits
+- [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md) — failures and recovery

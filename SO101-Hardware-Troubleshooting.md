@@ -12,6 +12,10 @@ Notes from bringing up the **real Feetech follower** on ROS 2 Jazzy with LeRobot
 | `ros2_control_node` **segfault** when spawning `arm_controller` | `JointTrajectoryController` `on_activate` with **Feetech** driver on Jazzy (known bad combo) |
 | Teleop runs but follower is stiff / frozen / wrong | Old controllers still holding the USB serial port, or configure step never ran |
 | `No module named 'lerobot'` when launching | `lerobot` imported inside a `.launch.py` — `ros2 launch` uses **system** `/usr/bin/python3`, not conda |
+| `servo_node` repeatedly logs `Joint position limit reached on joints: <name>` | Follower is parked at/past URDF limit on that joint and Servo is being told to push further; widen the limit in `so101_base.xacro` + `so101_ros2_control.xacro` and keep `joint_limit_margins: [0.0]` in `so101_servo.yaml`. Re-check `min_joint_positions` / `max_joint_positions` in `SO101ROSConfig`. |
+| `joint_jog` teleop "barely moves" or feels laggy | `max_acceleration` in `lerobot_moveit/config/joint_limits.yaml` too low, or `scale.joint` in `so101_servo.yaml` too low. See [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md). |
+| `joint_jog` teleop is jittery, oscillates on a single joint | Per-joint feedback gain too hot. Bump that joint's entry in `joint_jog_joint_error_scale` in `SO101ROSConfig` (higher = softer). |
+| `servo_node` never publishes; teleop publishes but follower idle | Servo not started (only the `joint_position` path works without it). Confirm with `scripts/check_servo_teleop.sh` or `ros2 node list \| grep servo`. |
 
 Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “invalid context”) is usually **harmless** — see end of doc.
 
@@ -19,10 +23,11 @@ Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “inva
 
 ## Root causes (short)
 
-1. **Controller type on hardware** — HW launch originally used `so101_controllers.yaml` (**JointTrajectoryController**). Activating `arm_controller` could crash inside JTC. Simulation can keep JTC; hardware uses **`so101_controllers_hw.yaml`** with **`forward_command_controller/ForwardCommandController`**.
-2. **Teleop must match controllers** — HW expects **`joint_position`** commands on `/arm_controller/commands` and `/gripper_controller/commands`, not `/joint_trajectory`. Use `scripts/lerobot-teleop.sh` (includes `--robot.action_type=joint_position`) or the equivalent CLI flag.
-3. **Zombie processes** — After a segfault or forced kill, `ros2_control_node`, bringup, MoveIt, or RViz can keep running, block `/dev/so101_follower`, and make a **new** launch look broken even when the new config is correct.
+1. **Controller type on hardware** — HW launch originally used `so101_controllers.yaml` (**JointTrajectoryController**). Activating `arm_controller` could crash inside JTC. Simulation can keep JTC; hardware uses **`so101_controllers_hw.yaml`** with **`forward_command_controller/ForwardCommandController`** at **100 Hz**.
+2. **Teleop must match controllers** — HW expects `Float64MultiArray` on `/arm_controller/commands` and `/gripper_controller/commands`, not `/joint_trajectory`. The `joint_jog` action type routes through `servo_node` (which then publishes `Float64MultiArray`); `joint_position` publishes directly. Use `scripts/lerobot-teleop.sh` or set `--robot.action_type=` accordingly.
+3. **Zombie processes** — After a segfault or forced kill, `ros2_control_node`, bringup, MoveIt, `servo_node`, or RViz can keep running, block `/dev/so101_follower`, and make a **new** launch look broken even when the new config is correct.
 4. **Feetech configure before `ros2_control`** — Native `so101_follower` runs `SOFollower.configure()` on the bus; the ROS stack does not. A one-shot configure must run **before** `ros2_control_node` opens the port. That runs via `scripts/configure_so101_follower_bus.py` from `launch/so101_bringup.launch.py` (`python3` subprocess with conda on `PATH`).
+5. **URDF / `SO101ROSConfig` limits mismatch** — Servo loads limits from the URDF via MoveIt; `SO101ROSConfig.{min,max}_joint_positions` clip in the teleop bridge **before** publishing. If these disagree (e.g. wider URDF, narrower config), the follower will park early and Servo will warn whenever the leader pushes past the config edge.
 
 ---
 
@@ -30,11 +35,14 @@ Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “inva
 
 | Piece | Change |
 |-------|--------|
-| `src/lerobot_controller/config/so101_controllers_hw.yaml` | **ForwardCommandController** for arm + gripper on HW |
+| `src/lerobot_controller/config/so101_controllers_hw.yaml` | **ForwardCommandController** for arm + gripper on HW, `update_rate: 100 Hz` |
 | `so101_controller_hw.launch.py` | Loads HW yaml; passes `robot_description` into `ros2_control_node` |
-| `lerobot-ros` | `action_type=joint_position` publishes `Float64MultiArray` to `/commands` topics |
-| `scripts/lerobot-teleop.sh` | `gi_jane`, `--robot.action_type=joint_position`, `convert_so101_leader_units=true` |
-| `launch/so101_bringup.launch.py` | HW path: `python3 scripts/configure_so101_follower_bus.py` → then HW controller launch |
+| `lerobot-ros` | `action_type=joint_jog` publishes `JointJog` velocities to `/servo_node/delta_joint_cmds`; `joint_position` publishes `Float64MultiArray` directly |
+| `scripts/lerobot-teleop.sh` | `gi_jane`, `--robot.action_type=joint_jog` (default), `convert_so101_leader_units=true`, optional `DISPLAY_DATA=false` |
+| `scripts/lerobot-teleop-baseline.sh` | Native LeRobot bypass (no ROS, no Servo) for A/B comparison |
+| `launch/so101_bringup.launch.py` | HW path: `python3 scripts/configure_so101_follower_bus.py` → HW controller launch → MoveIt + `servo_node` |
+| `lerobot_moveit/config/so101_servo.yaml` | `scale.joint`, `use_smoothing: true` + `AccelerationLimitedPlugin`, `joint_limit_margins: [0.0]`, `check_collisions: false` (default; flip on once tuned) |
+| `lerobot_description/urdf/so101_base.xacro` + `so101_ros2_control.xacro` | Widened `shoulder_lift` lower to `-2.35`, `wrist_flex` to `±1.74533` |
 | Recovery | Kill stale processes before relaunch (below) |
 
 **Run sequence (hardware):**
@@ -84,12 +92,15 @@ Then relaunch bringup and teleop (commands above).
 ## Quick checks
 
 ```bash
-# Controllers active?
 ros2 control list_controllers
 
-# HW should show forward_command_controller (not joint_trajectory_controller) for arm/gripper
-# Teleop publishing?
 ros2 topic echo /arm_controller/commands --once
+
+ros2 topic hz /servo_node/delta_joint_cmds
+
+ros2 node list | grep servo
+
+./scripts/check_servo_teleop.sh
 ```
 
 If configure failed, bringup logs will show the `configure_so101_follower_bus.py` step before `ros2_control_node` starts. Run the script by hand to debug:
@@ -117,6 +128,7 @@ If the arm and teleop worked **before** shutdown, this is teardown ordering on M
 
 - [Architecture — SO-101 leader teleop and how to run](Architecture.md)
 - [SO-101 hardware follower — calibration and launches](SO101-Hardware-Follower.md)
+- [SO-101 teleop tuning — Servo gains and jitter/lag fixes](SO101-Teleop-Tuning.md)
 - [SO-101 gripper and torque — expected behavior](SO101-Gripper-and-Torque.md)
 
 ---
