@@ -134,7 +134,7 @@ pip install -e lerobot_robot_ros lerobot_teleoperator_devices
 ```bash
 lerobot-teleoperate \
   --robot.type=so101_ros \
-  --robot.id=my_follower \
+  --robot.id=my_jane \
   --robot.convert_so101_leader_units=true \
   --teleop.type=so101_leader \
   --teleop.id=gi_joe \
