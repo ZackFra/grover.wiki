@@ -64,20 +64,22 @@ Export LeRobot **`gi_jane.json`** after YAML edits using the script named in the
 
 ## Controllers: sim vs hardware
 
-| Mode | Config file | Arm / gripper type | Default teleop `action_type` |
-|------|-------------|--------------------|------------------------------|
-| Sim | `so101_controllers.yaml` | `JointTrajectoryController` (arm) / `ForwardCommandController` (gripper) | `joint_jog` via Servo (also accepts `joint_trajectory`) |
-| HW | `so101_controllers_hw.yaml` | `ForwardCommandController` (both) | **`joint_jog`** via Servo (also accepts `joint_position` to skip Servo) |
+| Mode | Config file | Arm / gripper type | Update rate | Default teleop `action_type` |
+|------|-------------|--------------------|-------------|------------------------------|
+| Sim | `so101_controllers.yaml` | `ForwardCommandController` (both) | 50 Hz | `joint_jog` via Servo (also accepts `joint_position`) |
+| HW | `so101_controllers_hw.yaml` | `ForwardCommandController` (both) | 100 Hz | `joint_jog` via Servo (also accepts `joint_position`) |
 
-`controller_manager.update_rate` is **100 Hz** on HW so Servo's downstream stream of `Float64MultiArray` commands keeps up with leader frames.
+Sim and HW controllers are now structurally identical — both arm and gripper are `ForwardCommandController` with `interface_name: position`. JTC on Jazzy segfaults in both paths; see **[SO101-Simulation.md §2](SO101-Simulation.md#2-controllers-sim-is-now-fcc-not-jtc)** and [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md). `update_rate` differs because the Feetech bus is faster than Gazebo physics at the moment.
 
-MoveIt's `moveit_controllers.yaml` references trajectory actions for **plan-and-execute** through `move_group`; that path is unrelated to teleop. Teleop with `joint_jog` flows through **`servo_node`** which talks to `ros2_control` via the same `Float64MultiArray` topics as direct `joint_position`.
+MoveIt's `moveit_controllers.yaml` still references `FollowJointTrajectory` actions for **plan-and-execute** through `move_group`. Those actions are not provided by FCC, so RViz's *Motion Planning → Plan & Execute* hangs in both sim and HW. Teleop with `joint_jog` flows through **`servo_node`** which talks to `ros2_control` via the same `Float64MultiArray` topics as direct `joint_position`, so this is not a regression for teleop.
 
 ---
 
 ## Related
 
 - [Architecture.md](Architecture.md) — full stack and repo layout
+- [SO101-Simulation.md](SO101-Simulation.md) — Gazebo bringup, sim-only Servo / URDF tweaks
 - [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md) — Servo gains, jog band, jitter/lag fixes
 - [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md) — gripper squeeze and motor limits
+- [SO101-D405-Camera.md](SO101-D405-Camera.md) — wrist RealSense D405 URDF integration
 - [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md) — failures and recovery

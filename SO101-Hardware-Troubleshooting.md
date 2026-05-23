@@ -1,6 +1,8 @@
-# SO-101 hardware — troubleshooting (segfault, dead arm, stale processes)
+# SO-101 — troubleshooting (segfault, dead arm, stale processes)
 
-Notes from bringing up the **real Feetech follower** on ROS 2 Jazzy with LeRobot leader teleop. Use this when the arm looks dead in RViz, controllers crash on start, or teleop does nothing after a previous crash.
+Notes from bringing up the **real Feetech follower** *and* **the Gazebo simulation** on ROS 2 Jazzy with LeRobot leader teleop. Use this when the arm looks dead in RViz / Gazebo, controllers crash on start, or teleop does nothing after a previous crash. Most failures here are common to both targets.
+
+For sim-specific bringup (initial positions, Servo smoothing off, sim diagnostics) see **[SO101-Simulation.md](SO101-Simulation.md)**.
 
 ---
 
@@ -9,7 +11,9 @@ Notes from bringing up the **real Feetech follower** on ROS 2 Jazzy with LeRobot
 | What you see | Likely cause |
 |--------------|----------------|
 | RViz / `robot_state_publisher` look fine, **arm does not move** | Stale `ros2_control_node` (or related) still running after a crash; and/or teleop publishing to the wrong interface |
-| `ros2_control_node` **segfault** when spawning `arm_controller` | `JointTrajectoryController` `on_activate` with **Feetech** driver on Jazzy (known bad combo) |
+| `ros2_control_node` **segfault** when spawning `arm_controller` (HW **or** sim) | `JointTrajectoryController::on_activate` null-deref at `+0x10` on Jazzy. Reproduces with Feetech driver and with `gz_ros2_control` regardless of `open_loop_control` / `interpolate_from_desired_state` / gains. Sim and HW both run `forward_command_controller/ForwardCommandController` as the workaround. |
+| `[arm_controller]: Non-finite value received. Dropping message` in sim | `online_signal_smoothing::AccelerationLimitedPlugin` emits NaN on cycle 1 of joint_jog in sim. `use_smoothing: false` in `so101_servo_sim.yaml` — see [SO101-Simulation.md §4](SO101-Simulation.md#4-servo-smoothing-is-disabled-in-sim). |
+| Sim arm starts at all zeros (flat, not folded) | `<param name="initial_value">` missing on `<state_interface>` blocks in `so101_ros2_control.xacro` sim section. See [SO101-Simulation.md §3](SO101-Simulation.md#3-initial-joint-positions-in-gazebo). |
 | Teleop runs but follower is stiff / frozen / wrong | Old controllers still holding the USB serial port, or configure step never ran |
 | `No module named 'lerobot'` when launching | `lerobot` imported inside a `.launch.py` — `ros2 launch` uses **system** `/usr/bin/python3`, not conda |
 | `servo_node` repeatedly logs `Joint position limit reached on joints: <name>` | Follower is parked at/past URDF limit on that joint and Servo is being told to push further; widen the limit in `so101_base.xacro` + `so101_ros2_control.xacro` and keep `joint_limit_margins: [0.0]` in `so101_servo.yaml`. Re-check `min_joint_positions` / `max_joint_positions` in `SO101ROSConfig`. |
@@ -23,7 +27,7 @@ Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “inva
 
 ## Root causes (short)
 
-1. **Controller type on hardware** — HW launch originally used `so101_controllers.yaml` (**JointTrajectoryController**). Activating `arm_controller` could crash inside JTC. Simulation can keep JTC; hardware uses **`so101_controllers_hw.yaml`** with **`forward_command_controller/ForwardCommandController`** at **100 Hz**.
+1. **Controller type, both targets** — Both HW and sim originally used `JointTrajectoryController`. Activating `arm_controller` segfaults inside JTC on Jazzy regardless of driver (verified with Feetech and `gz_ros2_control`). HW uses **`so101_controllers_hw.yaml`** (`ForwardCommandController`, 100 Hz); sim now uses **`so101_controllers.yaml`** (`ForwardCommandController`, 50 Hz). See **[SO101-Simulation.md §2](SO101-Simulation.md#2-controllers-sim-is-now-fcc-not-jtc)**.
 2. **Teleop must match controllers** — HW expects `Float64MultiArray` on `/arm_controller/commands` and `/gripper_controller/commands`, not `/joint_trajectory`. The `joint_jog` action type routes through `servo_node` (which then publishes `Float64MultiArray`); `joint_position` publishes directly. Use `scripts/lerobot-teleop.sh` or set `--robot.action_type=` accordingly.
 3. **Zombie processes** — After a segfault or forced kill, `ros2_control_node`, bringup, MoveIt, `servo_node`, or RViz can keep running, block `/dev/so101_follower`, and make a **new** launch look broken even when the new config is correct.
 4. **Feetech configure before `ros2_control`** — Native `so101_follower` runs `SOFollower.configure()` on the bus; the ROS stack does not. A one-shot configure must run **before** `ros2_control_node` opens the port. That runs via `scripts/configure_so101_follower_bus.py` from `launch/so101_bringup.launch.py` (`python3` subprocess with conda on `PATH`).
@@ -127,9 +131,11 @@ If the arm and teleop worked **before** shutdown, this is teardown ordering on M
 ## Related docs
 
 - [Architecture — SO-101 leader teleop and how to run](Architecture.md)
+- [SO-101 simulation — Gazebo + ros2_control + Servo](SO101-Simulation.md)
 - [SO-101 hardware follower — calibration and launches](SO101-Hardware-Follower.md)
 - [SO-101 teleop tuning — Servo gains and jitter/lag fixes](SO101-Teleop-Tuning.md)
 - [SO-101 gripper and torque — expected behavior](SO101-Gripper-and-Torque.md)
+- [Intel RealSense D405 — wrist camera URDF integration](SO101-D405-Camera.md)
 
 ---
 

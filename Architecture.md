@@ -22,11 +22,11 @@ LeRobot owns **both sides of the bridge** in one process:
 
 1. **`so101_leader`** reads the **leader** over **`--teleop.port`** (e.g. `/dev/so101_leader`), using motor calibration for your **`--teleop.id`**.
 2. **`so101_ros`** maps leader pose to follower commands and reads **`joint_states`**:
-   - **`action_type=joint_jog`** (default in **`scripts/lerobot-teleop.sh`**, HW + sim): publishes unitless joint velocity commands on **`/servo_node/delta_joint_cmds`**. **MoveIt Servo** integrates with acceleration-limited smoothing + joint-limit / collision checks, then emits to the active arm controller. Best balance of safety and feel for SO-101 teleop.
-   - **`action_type=joint_position`** (HW): publishes **`Float64MultiArray`** directly to **`/arm_controller/commands`** on the **ForwardCommandController**. No Servo loop, no collision checking. Snappiest tracking; matches **`scripts/lerobot-teleop-baseline.sh`** (which uses native LeRobot **`so101_follower`** and skips ROS entirely).
-   - **`action_type=joint_trajectory`** (sim only): publishes **`JointTrajectory`** to **`joint_trajectory_controller`**. JTC on Feetech/Jazzy can segfault on activation — do not use on HW.
+   - **`action_type=joint_jog`** (default in **`scripts/lerobot-teleop.sh`**, HW + sim): publishes unitless joint velocity commands on **`/servo_node/delta_joint_cmds`**. **MoveIt Servo** integrates with acceleration-limited smoothing (HW) / passthrough (sim) + joint-limit / collision checks, then emits to the active arm controller. Best balance of safety and feel for SO-101 teleop.
+   - **`action_type=joint_position`** (HW + sim): publishes **`Float64MultiArray`** directly to **`/arm_controller/commands`** on the **ForwardCommandController**. No Servo loop, no collision checking. Snappiest tracking; matches **`scripts/lerobot-teleop-baseline.sh`** (which uses native LeRobot **`so101_follower`** and skips ROS entirely).
+   - **`action_type=joint_trajectory`** — no longer wired in this workspace. Both sim and HW use **`ForwardCommandController`** because `JointTrajectoryController::on_activate` segfaults on Jazzy in both paths. See **[SO101-Simulation.md §2](SO101-Simulation.md#2-controllers-sim-is-now-fcc-not-jtc)** and **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
-Gripper always uses **`Float64MultiArray`** on `/gripper_controller/commands` on HW (`ForwardCommandController`); sim uses `JointTrajectory`.
+Gripper always uses **`Float64MultiArray`** on `/gripper_controller/commands` (`ForwardCommandController`) in both sim and HW.
 
 ```mermaid
 flowchart LR
@@ -67,7 +67,11 @@ flowchart LR
 
 For tuning the Servo path (gain, acceleration, per-joint softening, when to fall back to direct `joint_position`), see **[SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md)**.
 
-**Hardware note:** Do not use **`joint_trajectory_controller`** on the real Feetech follower (JTC `on_activate` can segfault on Jazzy). See **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
+**Jazzy note:** Do not use **`joint_trajectory_controller`** anywhere in this stack — its `on_activate` segfaults on both the Feetech follower and `gz_ros2_control` in sim, even with the deprecated `open_loop_control: true` removed. See **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)** and **[SO101-Simulation.md §2](SO101-Simulation.md#2-controllers-sim-is-now-fcc-not-jtc)**.
+
+**Sim note:** The `arm_controller`, `gripper_controller`, and Servo path in sim now mirror HW: both controllers are `ForwardCommandController`, and `so101_servo_sim.yaml` publishes `Float64MultiArray`. The full sim bringup, why Servo smoothing is disabled in sim, and how Gazebo initial positions are wired live in **[SO101-Simulation.md](SO101-Simulation.md)**.
+
+**Wrist camera:** A RealSense D405 is mounted on the printed `Wrist_Roll_D405_Holder` (replaces the original lower jaw). URDF, inertial, SRDF, and helper scripts are documented in **[SO101-D405-Camera.md](SO101-D405-Camera.md)**.
 
 ---
 
@@ -259,7 +263,7 @@ If the leader reaches past these after deg→rad, the command is clipped at the 
 | Path | Role |
 |------|------|
 | `src/lerobot_description` | SO-101 URDF/xacro (sim vs hw), **`so101_follower_calibration.yaml`**, Gazebo launch, export script **`so101_calibration_export_gi_jane.py`**, meshes |
-| `src/lerobot_controller` | **`so101_controllers.yaml`** (sim JTC), **`so101_controllers_hw.yaml`** (HW forward command); sim + HW launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
+| `src/lerobot_controller` | **`so101_controllers.yaml`** (sim FCC; JTC segfaults on Jazzy), **`so101_controllers_hw.yaml`** (HW forward command); sim + HW launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
 | `src/lerobot_moveit` | MoveIt SRDF, RViz; resolves **real `use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
 | `src/lerobot-ros` | `so101_ros`, `ROS2Interface` (`joint_trajectory` vs **`joint_position`**) |
 | `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW, includes MoveIt + Servo |
@@ -278,7 +282,9 @@ If the leader reaches past these after deg→rad, the command is clipped at the 
 
 ## 6. Related docs and links
 
+- **Simulation: Gazebo bringup, controller / Servo specifics, sim diagnostics:** [SO101-Simulation.md](SO101-Simulation.md).
 - **Hardware follower: calibration YAML, torque-off mode, exporting `gi_jane.json`:** [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md).
+- **D405 wrist camera URDF: `Wrist_Roll_D405_Holder` mesh, `sensor_d405` macro, inertial recomputation, SRDF:** [SO101-D405-Camera.md](SO101-D405-Camera.md).
 - **Segfault, dead arm, stale `ros2_control`, `pkill` recovery:** [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md).
 - **Gripper behavior, torque, and why we mirror `SOFollower.configure()`:** [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md).
 - **SO-101 in ROS 2 (Gazebo + MoveIt + ros2_control):** [Pavankv92/lerobot_ws](https://github.com/Pavankv92/lerobot_ws) — install, `rosdep`, launch commands for sim and MoveIt.
