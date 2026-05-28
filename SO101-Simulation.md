@@ -93,9 +93,7 @@ publish_joint_velocities: false
 publish_joint_accelerations: false
 ```
 
-**Side effect:** MoveIt's `simple_controller_manager` (`config/moveit_controllers.yaml`) still describes both controllers as `FollowJointTrajectory`. That's correct for what MoveIt **wants** for `move_group` plan-and-execute, but the running controllers are FCC. RViz's *Motion Planning → Plan & Execute* will hang waiting for `/arm_controller/follow_joint_trajectory` — same trade-off as on HW. Teleop via `joint_jog` is unaffected.
-
-If you want RViz planning back, the unblock path is a small JTC→FCC bridge node that consumes `JointTrajectory` and republishes per-cycle `Float64MultiArray` to `/arm_controller/commands`. Not currently in the workspace.
+**Side effect:** MoveIt's `simple_controller_manager` still describes controllers as `FollowJointTrajectory`. **`fcc_trajectory_adapter`** provides those action servers and streams to FCC — Plan & Execute works without JTC. See **[SO101-MoveIt-Planning.md §3](SO101-MoveIt-Planning.md#3-fcc-trajectory-adapter-plan--execute-bridge)**.
 
 ---
 
@@ -224,9 +222,13 @@ Gazebo's `ruby gz sim` workers can persist past the parent launch's SIGINT and s
 
 ## 8. Pending items in sim
 
-- **D405 camera sensor in Gazebo** — RViz shows the camera *frame* via `realsense2_description`, but Gazebo isn't generating fake depth/image streams yet. Would need a `<gazebo>` block with the `gz::sensors::DepthCameraSensor` and a corresponding `ros_gz_image` bridge. See [SO101-D405-Camera.md](SO101-D405-Camera.md) for the URDF side already in place.
-- **MoveIt Plan & Execute in sim** — broken since the arm controller is FCC. A small JTC→FCC bridge node would restore it without going back to the crashing JTC.
-- **`compute_link_inertia.py` payload-xyz** — the D405 payload position in the gripper inertial block is still a placeholder; see [SO101-D405-Camera.md §4](SO101-D405-Camera.md#4-mass-and-inertia-recalibration).
+- **`compute_link_inertia.py` payload-xyz** — D405 payload position in gripper inertial block is still a placeholder; see [SO101-D405-Camera.md §4](SO101-D405-Camera.md#4-mass-and-inertia-recalibration).
+- **Desk / ground octomap crop** — optional z-filter before octomap so table surface does not block reach plans; see [SO101-MoveIt-Planning.md §4.3](SO101-MoveIt-Planning.md#43-ground--desk-height).
+
+**Done (was pending):**
+
+- **D405 camera in Gazebo** — `so101_gazebo.xacro` rgbd_camera, `worlds/so101_empty.sdf`, `config/d405_wrist_bridge.yaml`. See [SO101-D405-Camera.md §7](SO101-D405-Camera.md#7-live-driver-and-bringup) and [SO101-MoveIt-Planning.md](SO101-MoveIt-Planning.md).
+- **Plan & Execute in sim** — `fcc_trajectory_adapter` (same as HW).
 
 ---
 
@@ -236,4 +238,5 @@ Gazebo's `ruby gz sim` workers can persist past the parent launch's SIGINT and s
 - [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md) — HW bringup, calibration YAML
 - [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md) — Servo gains shared across sim and HW
 - [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md) — JTC crash details (HW), `pkill` recovery
-- [SO101-D405-Camera.md](SO101-D405-Camera.md) — wrist camera URDF integration
+- [SO101-D405-Camera.md](SO101-D405-Camera.md) — wrist camera URDF + bringup topics
+- [SO101-MoveIt-Planning.md](SO101-MoveIt-Planning.md) — planner, octomap, FCC adapter

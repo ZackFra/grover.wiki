@@ -20,8 +20,9 @@ ros2 launch launch/so101_bringup.launch.py is_sim:=False
 HW path:
 
 1. `scripts/configure_so101_follower_bus.py` — `SOFollower.configure()` parity on the serial bus
-2. `so101_controller_hw.launch.py` — `so101_controllers_hw.yaml` (**ForwardCommandController**, not JTC; `update_rate: 100 Hz`)
-3. `so101_moveit.launch.py` — `move_group`, RViz, and **`servo_node`** (loads `so101_servo.yaml`). Teleop's `joint_jog` path requires Servo; plan-and-execute via `move_group` is optional.
+2. `so101_controller_hw.launch.py` — `so101_controllers_hw.yaml` (**ForwardCommandController**, not JTC; `update_rate: 100 Hz`) + **`fcc_trajectory_adapter`** after controllers load
+3. `realsense2_camera_node` — D405 wrist camera (`424×240@15`, `publish_tf: false`) — same topic names as sim
+4. `so101_moveit.launch.py` — `move_group`, RViz, **`servo_node`**, octomap from D405 point cloud
 
 Teleop (second terminal):
 
@@ -71,7 +72,9 @@ Export LeRobot **`gi_jane.json`** after YAML edits using the script named in the
 
 Sim and HW controllers are now structurally identical — both arm and gripper are `ForwardCommandController` with `interface_name: position`. JTC on Jazzy segfaults in both paths; see **[SO101-Simulation.md §2](SO101-Simulation.md#2-controllers-sim-is-now-fcc-not-jtc)** and [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md). `update_rate` differs because the Feetech bus is faster than Gazebo physics at the moment.
 
-MoveIt's `moveit_controllers.yaml` still references `FollowJointTrajectory` actions for **plan-and-execute** through `move_group`. Those actions are not provided by FCC, so RViz's *Motion Planning → Plan & Execute* hangs in both sim and HW. Teleop with `joint_jog` flows through **`servo_node`** which talks to `ros2_control` via the same `Float64MultiArray` topics as direct `joint_position`, so this is not a regression for teleop.
+**Plan & Execute:** MoveIt's `moveit_controllers.yaml` declares `FollowJointTrajectory`, but FCC only exposes command topics. **`fcc_trajectory_adapter`** bridges the gap so RViz Plan & Execute works without JTC. See **[SO101-MoveIt-Planning.md](SO101-MoveIt-Planning.md)**.
+
+Do not run teleop and Plan & Execute at the same time — both publish to `/arm_controller/commands`.
 
 ---
 
@@ -82,4 +85,5 @@ MoveIt's `moveit_controllers.yaml` still references `FollowJointTrajectory` acti
 - [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md) — Servo gains, jog band, jitter/lag fixes
 - [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md) — gripper squeeze and motor limits
 - [SO101-D405-Camera.md](SO101-D405-Camera.md) — wrist RealSense D405 URDF integration
+- [SO101-MoveIt-Planning.md](SO101-MoveIt-Planning.md) — planner, octomap, FCC adapter
 - [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md) — failures and recovery

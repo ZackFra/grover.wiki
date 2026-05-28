@@ -20,6 +20,10 @@ For sim-specific bringup (initial positions, Servo smoothing off, sim diagnostic
 | `joint_jog` teleop "barely moves" or feels laggy | `max_acceleration` in `lerobot_moveit/config/joint_limits.yaml` too low, or `scale.joint` in `so101_servo.yaml` too low. See [SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md). |
 | `joint_jog` teleop is jittery, oscillates on a single joint | Per-joint feedback gain too hot. Bump that joint's entry in `joint_jog_joint_error_scale` in `SO101ROSConfig` (higher = softer). |
 | `servo_node` never publishes; teleop publishes but follower idle | Servo not started (only the `joint_position` path works without it). Confirm with `scripts/check_servo_teleop.sh` or `ros2 node list \| grep servo`. |
+| RViz **Plan** works, **Execute** fails: `Action client not connected … arm_controller/follow_joint_trajectory` | FCC has no FollowJointTrajectory action. Confirm **`fcc_trajectory_adapter`** is running: `ros2 action list \| grep follow_joint_trajectory`. Rebuild `lerobot_controller` and relaunch bringup. See [SO101-MoveIt-Planning.md §3](SO101-MoveIt-Planning.md#3-fcc-trajectory-adapter-plan--execute-bridge). |
+| RealSense `Incomplete video frame` / `Frame Corrupted` (~24% of frame) | USB bandwidth — D405 + Feetech on one extender. Plug camera direct to USB 3; profiles already at `424×240@15` in bringup. See [SO101-MoveIt-Planning.md §4.4](SO101-MoveIt-Planning.md#44-realsense-frame-drops-usb). |
+| Octomap voxels / desk appear too high in RViz | Desk mapped in `base` frame; may be correct vs grid. Tune mount TF or crop desk from octomap — [SO101-MoveIt-Planning.md §4.3](SO101-MoveIt-Planning.md#43-ground--desk-height). |
+| MoveIt launch crash: `Failed to handle type {'sensor_plugin': …}` | `sensors_3d.yaml` must use named sensor blocks (not inline dicts under `sensors:`). See `lerobot_moveit/config/sensors_3d.yaml`. |
 
 Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “invalid context”) is usually **harmless** — see end of doc.
 
@@ -44,7 +48,10 @@ Shutdown noise (MoveIt `move_group` segfault on Ctrl+C, `pal_statistics` “inva
 | `lerobot-ros` | `action_type=joint_jog` publishes `JointJog` velocities to `/servo_node/delta_joint_cmds`; `joint_position` publishes `Float64MultiArray` directly |
 | `scripts/lerobot-teleop.sh` | `gi_jane`, `--robot.action_type=joint_jog` (default), `convert_so101_leader_units=true`, optional `DISPLAY_DATA=false` |
 | `scripts/lerobot-teleop-baseline.sh` | Native LeRobot bypass (no ROS, no Servo) for A/B comparison |
-| `launch/so101_bringup.launch.py` | HW path: `python3 scripts/configure_so101_follower_bus.py` → HW controller launch → MoveIt + `servo_node` |
+| `launch/so101_bringup.launch.py` | HW path: configure → HW controllers + **fcc_trajectory_adapter** → D405 → MoveIt |
+| `lerobot_controller/lerobot_controller/fcc_trajectory_adapter.py` | FollowJointTrajectory → `/arm_controller/commands` bridge for Plan & Execute |
+| `lerobot_moveit/config/sensors_3d.yaml` | D405 point cloud → octomap |
+| `lerobot_description/worlds/so101_empty.sdf` + `config/d405_wrist_bridge.yaml` | Sim camera + topic remap |
 | `lerobot_moveit/config/so101_servo.yaml` | `scale.joint`, `use_smoothing: true` + `AccelerationLimitedPlugin`, `joint_limit_margins: [0.0]`, `check_collisions: false` (default; flip on once tuned) |
 | `lerobot_description/urdf/so101_base.xacro` + `so101_ros2_control.xacro` | Widened `shoulder_lift` lower to `-2.35`, `wrist_flex` to `±1.74533` |
 | Recovery | Kill stale processes before relaunch (below) |

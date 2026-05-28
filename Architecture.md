@@ -63,7 +63,9 @@ flowchart LR
   JS -->|subscribe| SV
 ```
 
-**Plan-and-execute MoveIt** (the `move_group` action server, RViz Motion Planning panel) sits alongside this path — it can plan trajectories for the arm but **does not see teleop commands**. The Servo node uses MoveIt's planning scene, kinematics, and joint limits without going through `move_group`.
+**Plan-and-execute MoveIt** (RViz Motion Planning → Plan & Execute) uses `move_group` + OMPL. Because JTC segfaults on Jazzy, execution goes through **`fcc_trajectory_adapter`**, which exposes `FollowJointTrajectory` actions and streams to FCC command topics. Planning-only (**Plan** button) works without Execute. See **[SO101-MoveIt-Planning.md](SO101-MoveIt-Planning.md)**.
+
+Teleop via Servo is independent — do not run teleop during Plan & Execute.
 
 For tuning the Servo path (gain, acceleration, per-joint softening, when to fall back to direct `joint_position`), see **[SO101-Teleop-Tuning.md](SO101-Teleop-Tuning.md)**.
 
@@ -71,7 +73,7 @@ For tuning the Servo path (gain, acceleration, per-joint softening, when to fall
 
 **Sim note:** The `arm_controller`, `gripper_controller`, and Servo path in sim now mirror HW: both controllers are `ForwardCommandController`, and `so101_servo_sim.yaml` publishes `Float64MultiArray`. The full sim bringup, why Servo smoothing is disabled in sim, and how Gazebo initial positions are wired live in **[SO101-Simulation.md](SO101-Simulation.md)**.
 
-**Wrist camera:** A RealSense D405 is mounted on the printed `Wrist_Roll_D405_Holder` (replaces the original lower jaw). URDF, inertial, SRDF, and helper scripts are documented in **[SO101-D405-Camera.md](SO101-D405-Camera.md)**.
+**Wrist camera:** RealSense D405 on `Wrist_Roll_D405_Holder`. URDF, driver, and MoveIt octomap in **[SO101-D405-Camera.md](SO101-D405-Camera.md)**.
 
 ---
 
@@ -131,6 +133,8 @@ Optional: `ros2 launch lerobot_moveit so101_moveit.launch.py` (RViz / planning o
 ros2 launch launch/so101_bringup.launch.py
 ros2 launch launch/so101_bringup.launch.py is_sim:=False
 ```
+
+**Hardware timing** (after Feetech configure): `ros2_control` starts immediately, **D405 at +2 s**, **MoveIt + RViz at +8 s** so joint TF exists before the octomap subscribes to `/d405_wrist/depth/color/points`. D405 driver settings (IR off, `424×240@15`, `pointcloud.stream_filter:=2`, octomap MessageFilter behavior) are documented in **[SO101-D405-Camera.md](SO101-D405-Camera.md)** §7–§8.
 
 After a crash or “dead arm,” kill stale processes before relaunch — see **[SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md)**.
 
@@ -264,9 +268,9 @@ If the leader reaches past these after deg→rad, the command is clipped at the 
 |------|------|
 | `src/lerobot_description` | SO-101 URDF/xacro (sim vs hw), **`so101_follower_calibration.yaml`**, Gazebo launch, export script **`so101_calibration_export_gi_jane.py`**, meshes |
 | `src/lerobot_controller` | **`so101_controllers.yaml`** (sim FCC; JTC segfaults on Jazzy), **`so101_controllers_hw.yaml`** (HW forward command); sim + HW launches; **`hardware/follower_joints.yaml`** → symlink to description calibration |
-| `src/lerobot_moveit` | MoveIt SRDF, RViz; resolves **real `use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
+| `src/lerobot_moveit` | MoveIt SRDF, RViz, **`config/sensors_3d.yaml`** (D405 → octomap), OMPL-only launch; resolves **`use_sim_time`** and xacro **`usb_port` / `hardware_passive`** |
 | `src/lerobot-ros` | `so101_ros`, `ROS2Interface` (`joint_trajectory` vs **`joint_position`**) |
-| `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW, includes MoveIt + Servo |
+| `launch/` | **`so101_bringup.launch.py`** — sim/HW selection, Feetech pre-configure on HW, staggered D405 (+2 s) and MoveIt (+8 s) on HW, includes MoveIt + Servo |
 | `config/` | LeRobot calibration JSON (e.g. **`robots/so_follower/gi_jane.json`**, leader ids) |
 | `scripts/` | **`lerobot-teleop.sh`** / **`lerobot-teleop.py`** (joint_jog via Servo; bash and Python entry points), **`lerobot-teleop-baseline.sh`** (native LeRobot, no ROS), **`check_servo_teleop.sh`** (sanity check Servo topics), **`configure_so101_follower_bus.py`** (Feetech register setup) |
 | `grover.repos` | `vcs` imports (e.g. `lerobot-ros`, wiki) |
@@ -284,7 +288,7 @@ If the leader reaches past these after deg→rad, the command is clipped at the 
 
 - **Simulation: Gazebo bringup, controller / Servo specifics, sim diagnostics:** [SO101-Simulation.md](SO101-Simulation.md).
 - **Hardware follower: calibration YAML, torque-off mode, exporting `gi_jane.json`:** [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md).
-- **D405 wrist camera URDF: `Wrist_Roll_D405_Holder` mesh, `sensor_d405` macro, inertial recomputation, SRDF:** [SO101-D405-Camera.md](SO101-D405-Camera.md).
+- **D405 wrist camera (URDF, driver params, octomap, MessageFilter / troubleshooting):** [SO101-D405-Camera.md](SO101-D405-Camera.md).
 - **Segfault, dead arm, stale `ros2_control`, `pkill` recovery:** [SO101-Hardware-Troubleshooting.md](SO101-Hardware-Troubleshooting.md).
 - **Gripper behavior, torque, and why we mirror `SOFollower.configure()`:** [SO101-Gripper-and-Torque.md](SO101-Gripper-and-Torque.md).
 - **SO-101 in ROS 2 (Gazebo + MoveIt + ros2_control):** [Pavankv92/lerobot_ws](https://github.com/Pavankv92/lerobot_ws) — install, `rosdep`, launch commands for sim and MoveIt.

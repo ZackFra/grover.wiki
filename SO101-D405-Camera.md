@@ -17,6 +17,8 @@ Driver / image bringup is separate — see §7 below.
 | `src/lerobot_description/CMakeLists.txt` | `install(PROGRAMS scripts/compute_link_inertia.py scripts/rotate_rpy.py …)` |
 | `src/lerobot_description/package.xml` | `<exec_depend>realsense2_description</exec_depend>` |
 | `src/lerobot_moveit/config/so101.srdf` | `<disable_collisions>` for `d405_wrist_link` against `gripper`, `jaw`, `wrist`, `lower_arm`. |
+| `src/lerobot_moveit/config/sensors_3d.yaml` | MoveIt `PointCloudOctomapUpdater` → `/d405_wrist/depth/color/points`. |
+| `launch/so101_bringup.launch.py` | HW `realsense2_camera_node` params, D405 +2 s / MoveIt +8 s stagger. |
 
 Apt prerequisites on Jazzy:
 
@@ -187,26 +189,136 @@ The camera macro adds **only** a collision shape to `d405_wrist_link`; the four 
 
 ---
 
-## 7. Live driver (separate from URDF)
+## 7. Live driver and bringup
 
-This page covers the URDF model only. To actually stream depth / color / IMU from a plugged-in D405:
+### Hardware (`is_sim:=False`)
+
+`launch/so101_bringup.launch.py` starts the D405 on a timer (**+2 s** after Feetech configure + `ros2_control`) so USB/serial bringup is not contending with the first camera open. MoveIt starts **+8 s** after configure so `joint_states` and TF are up before `move_group` subscribes to the point cloud (see §8).
+
+Node: `realsense2_camera_node` (`name: d405_wrist`), launched directly (not via `rs_launch.py`) so parent bringup args are not forwarded as unsupported-parameter warnings.
+
+| Parameter | Value | Why |
+|-----------|--------|-----|
+| `publish_tf` | `false` | URDF + `robot_state_publisher` own camera frames (`use_nominal_extrinsics="true"`) |
+| `enable_infra` / `enable_infra1` / `enable_infra2` | `false` | Default IR streams are **848×480@30** each and overload USB → `Incomplete video frame` (~24% byte count) |
+| `depth_module.depth_profile` / `color_profile` | **`424,240,15`** | Supported on our D405; keeps bandwidth low on a shared hub with Feetech |
+| `enable_sync` | `true` | Depth + color in one frameset for aligned point clouds |
+| `pointcloud.enable` | `true` | Publishes `/d405_wrist/depth/color/points` for MoveIt octomap |
+| `align_depth.enable` | `true` | Depth warped into color frame (required for `/depth/color/points`) |
+| `pointcloud.stream_filter` | **`2`** (color) | LibRealSense texture stream for the cloud — see **§7.1** |
+| `pointcloud.pointcloud_qos` | `SENSOR_DATA` | **BEST_EFFORT** — must match MoveIt `PointCloudOctomapUpdater` subscriber QoS |
+| `pointcloud.allow_no_texture_points` | `true` | Still publish XYZ if texture pairing fails |
+| `respawn` | `true` | Recover from occasional driver crashes on stream reconfigure |
+
+**Invalid profiles:** `424,240,10` is **not** supported on this device. The driver rejects it and falls back to **`848×480@30`**, which recreates the USB/corruption problems. Always confirm with:
 
 ```bash
-ros2 launch realsense2_camera rs_launch.py \
-  camera_name:=d405_wrist \
-  device_type:=d405 \
-  publish_tf:=false
+ros2 param describe /d405_wrist depth_module.depth_profile
 ```
 
-`camera_name:=d405_wrist` must match the `name="d405_wrist"` in the xacro macro so the driver's topics (`/d405_wrist/color/image_raw`, `/d405_wrist/depth/image_rect_raw`, etc.) align with the URDF frames.
+**Main topics**
 
-`publish_tf:=false` tells the driver **not** to broadcast its own factory extrinsics — the URDF macro is doing that with `use_nominal_extrinsics="true"`. Pick one source of TF for the optical frames, not both.
+| Topic | Use |
+|-------|-----|
+| `/d405_wrist/color/image_raw` | RGB preview |
+| `/d405_wrist/aligned_depth_to_color/image_raw` | Aligned depth image |
+| `/d405_wrist/depth/color/points` | MoveIt octomap input (`sensors_3d.yaml`) |
+| `/d405_wrist/depth/color/points_filtered` | Optional debug: points that passed MoveIt robot self-mask (output only) |
 
-There is currently **no Gazebo sensor plugin** wired up for the D405 — sim shows the camera frame in RViz but doesn't generate fake image / depth topics. See **[SO101-Simulation.md §8](SO101-Simulation.md#8-pending-items-in-sim)** for the pending work.
+The driver **only publishes the point cloud when something subscribes** to `/d405_wrist/depth/color/points`. `move_group` must be running (or another subscriber) for clouds to flow.
+
+### 7.1 `pointcloud.stream_filter` (texture stream)
+
+Not resolution — that is `depth_module.*_profile`. This sets **which video stream librealsense uses as the “texture” source** when building the aligned point cloud (`RS2_OPTION_STREAM_FILTER`):
+
+| Value | Stream |
+|-------|--------|
+| `1` | Depth |
+| `2` | **Color (RGB)** — use with `align_depth` + color enabled |
+| `3` | Infrared (only if IR streams enabled) |
+
+With IR disabled, leaving this unset can log **`No matching stream for texture 'Process - Any'`** and produce empty or unreliable clouds. Use the official ROS name **`pointcloud.stream_filter`** (not `stream_profile`; that name may apply late and trigger **“re-enable the stream”** warnings).
+
+### Manual launch (without full bringup)
+
+```bash
+ros2 run realsense2_camera realsense2_camera_node --ros-args \
+  -p camera_name:=d405_wrist \
+  -p device_type:=D405 \
+  -p publish_tf:=false \
+  -p enable_infra:=false \
+  -p enable_infra1:=false \
+  -p enable_infra2:=false \
+  -p enable_sync:=true \
+  -p pointcloud.enable:=true \
+  -p pointcloud.stream_filter:=2 \
+  -p pointcloud.pointcloud_qos:=SENSOR_DATA \
+  -p pointcloud.allow_no_texture_points:=true \
+  -p align_depth.enable:=true \
+  -p enable_color:=true \
+  -p enable_depth:=true \
+  -p depth_module.depth_profile:="424,240,15" \
+  -p depth_module.color_profile:="424,240,15"
+```
+
+### Simulation
+
+Gazebo publishes the same topic names via `ros_gz_bridge` and `config/d405_wrist_bridge.yaml`. Sensor block in `so101_gazebo.xacro`; world `worlds/so101_empty.sdf` loads the Sensors plugin.
+
+RViz preset: `lerobot_description/rviz/d405_sim.rviz` (use `use_sim_time:=true` in sim).
 
 ---
 
-## 8. Related files
+## 8. MoveIt octomap (3D occupancy)
+
+MoveIt builds an octomap inside **`move_group`** from the wrist point cloud (no separate `octomap_server` node).
+
+| Piece | Location |
+|-------|----------|
+| Sensor config | `src/lerobot_moveit/config/sensors_3d.yaml` — `PointCloudOctomapUpdater` on `/d405_wrist/depth/color/points` |
+| Load + octomap params | `src/lerobot_moveit/launch/so101_moveit.launch.py` — `sensors_3d()`, `octomap_frame: base`, `octomap_resolution: 0.025` |
+| Planning frame | URDF root link **`world`** (octomap is accumulated in the planning scene monitor frame, typically `world`) |
+
+**RViz:** There is no separate “Octomap” display. Occupied voxels appear under **MotionPlanning → Scene Geometry → Show Scene Geometry** (green voxels), fed by `/monitored_planning_scene`.
+
+**Servo teleop:** `so101_servo.yaml` has `check_octomap_collisions: false` — teleop does not use the octomap for collisions today. **OMPL planning** in RViz does.
+
+### 8.1 MessageFilter queue (“queue is full”)
+
+`PointCloudOctomapUpdater` wraps the cloud in **`tf2_ros::MessageFilter`** with a **hardcoded queue of 5** (not configurable in `sensors_3d.yaml` on Jazzy). Each message waits for TF **`world` ← `d405_wrist_*_optical_frame`** at the **cloud timestamp**. If `joint_states` / TF lag the camera, the queue fills and `move_group` logs:
+
+```text
+Message Filter dropping message: ... discarding message because the queue is full
+```
+
+Those clouds **never update the octomap**. Mitigations in this repo (no separate relay node):
+
+- Valid **`424,240,15`** profile (avoid 848×480 fallback)
+- IR streams off, `stream_filter:=2`, `SENSOR_DATA` QoS
+- HW bringup: D405 at **+2 s**, MoveIt at **+8 s** after Feetech configure
+- `max_update_rate: 5.0`, `point_subsample: 4` in `sensors_3d.yaml`
+
+A world-frame point-cloud relay was tried and **removed** — it hid TF issues and broke bringup when MoveIt subscribed to `points_world` without a running relay.
+
+### 8.2 Common planning failures
+
+| Symptom | Typical cause |
+|---------|----------------|
+| `octomap - gripper` at plan start | Wrist camera sees the arm; gripper voxels in the map (ego-occlusion). **Clear Octomap** in RViz or move arm; SRDF does not disable octomap↔link checks. |
+| Empty Scene Geometry | No cloud (`ros2 topic hz /d405_wrist/depth/color/points`), bad profile/texture, or sustained MessageFilter drops |
+| Plan works after clear, fails later | Map refilled with gripper/table voxels |
+
+**Checks:**
+
+```bash
+ros2 topic hz /d405_wrist/depth/color/points
+ros2 topic info /d405_wrist/depth/color/points -v   # expect move_group, BEST_EFFORT
+ros2 run tf2_ros tf2_echo world d405_wrist_depth_optical_frame
+```
+
+---
+
+## 9. Related files
 
 - `src/lerobot_description/urdf/so101_base.xacro` — gripper link, inertial, mesh, sensor macro call.
 - `src/lerobot_description/meshes/so101/Wrist_Roll_D405_Holder.stl` — printed holder (mm).
@@ -214,12 +326,14 @@ There is currently **no Gazebo sensor plugin** wired up for the D405 — sim sho
 - `src/lerobot_description/scripts/rotate_rpy.py` — compose local-frame rotations to dodge gimbal lock when adjusting `<origin rpy="…">`.
 - `src/lerobot_description/package.xml` — `realsense2_description` exec_depend.
 - `src/lerobot_moveit/config/so101.srdf` — `d405_wrist_link` disable_collisions block.
+- `src/lerobot_moveit/config/sensors_3d.yaml` — octomap point-cloud source.
+- `launch/so101_bringup.launch.py` — HW D405 node parameters and bringup timing.
 - Upstream xacro: `/opt/ros/jazzy/share/realsense2_description/urdf/_d405.urdf.xacro` (`sensor_d405` macro definition).
 
 ---
 
-## 9. Related docs
+## 10. Related docs
 
-- [Architecture.md](Architecture.md) — full stack and how the wrist link fits in.
-- [SO101-Simulation.md](SO101-Simulation.md) — Gazebo bringup; D405 sensor plugin is on the pending list there.
-- [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md) — hardware bringup (D405 driver runs alongside, not through bringup).
+- [Architecture.md](Architecture.md) — full stack, combined bringup, and repo layout.
+- [SO101-Simulation.md](SO101-Simulation.md) — Gazebo rgbd_camera + bridge (when present in wiki).
+- [SO101-Hardware-Follower.md](SO101-Hardware-Follower.md) — hardware bringup (when present in wiki).
